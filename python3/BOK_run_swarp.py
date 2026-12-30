@@ -12,6 +12,8 @@ python ~/github/HalphaImaging/python3/BOK_run_swarp.py --filestring ksb --submed
 
 python ~/github/HalphaImaging/python3/BOK_run_swarp.py --filestring ksb --combinemasks
 
+  (add, e.g., --keepdq 3 to keep pixels with that ood code; see docs/bok_blank_cores.md)
+
 python ~/github/HalphaImaging/python3/BOK_run_swarp.py --filestring mksb --se
 
 python ~/github/HalphaImaging/python3/BOK_run_swarp.py --filestring mksb --scamp
@@ -104,6 +106,7 @@ import os
 import glob
 import argparse
 import multiprocessing as mp
+import numpy as np
 
 from astropy.table import Table
 from astropy.io import fits
@@ -177,7 +180,7 @@ def subtract_median(imname,overwrite=False):
     hdu.writeto("m"+imname,overwrite=True)
     hdu.close()
 
-def combine_masks(imname):
+def combine_masks(imname,keepdq=()):
     '''
     combine the weight and data quality image
     combined weight = weight_image + 1000*data_quality_image
@@ -217,6 +220,8 @@ def combine_masks(imname):
         for i in range(1,5):
             #print('combining image number ',i)
             dq_mask_bad = dq_hdu[i].data > 0 # these should be set equal to zero in weight image
+            # keep pixels whose data-quality code is listed in --keepdq (e.g. 3=saturated, 7=difference)
+            dq_mask_bad = dq_mask_bad & ~np.isin(dq_hdu[i].data,list(keepdq))
             weight_hdu[i].data[dq_mask_bad] = 0 #+ 1000*dq_hdu[i].data
         weight_hdu.writeto(combined_mask,overwrite=True)
         
@@ -224,14 +229,14 @@ def combine_masks(imname):
         #os.rename('combined_weight.fits',combined_mask)
     
 
-def combine_all_masks(filelist):
+def combine_all_masks(filelist,keepdq=()):
 
     ##
     # implement multiprocessing
     ##
 
     mcombine_pool = mp.Pool(mp.cpu_count())
-    myresults = [mcombine_pool.apply_async(combine_masks,args=(im,),callback=mcombine_collect_results) for im in filelist]
+    myresults = [mcombine_pool.apply_async(combine_masks,args=(im,keepdq),callback=mcombine_collect_results) for im in filelist]
     
     mcombine_pool.close()
     mcombine_pool.join()
@@ -481,6 +486,7 @@ if __name__ == '__main__':
     parser.add_argument('--scamp', dest = 'scamp', default = False, action='store_true',help = 'run scamp to solve for WCS')
     parser.add_argument('--fixamps', dest = 'fixamps', default = False, action='store_true',help = 'fix ZP offsets between amplifiers in individual MEF images')    
     parser.add_argument('--combinemasks', dest = 'combinemasks', default = False, action='store_true',help = 'set this to combine weight image and bad pixel mask.')
+    parser.add_argument('--keepdq', dest = 'keepdq', type=int, nargs='*', default = [],help = 'data-quality (ood) codes to keep when combining masks, e.g. --keepdq 3 7.  default is to reject every flagged pixel.')
     parser.add_argument('--sortfiles', dest = 'sortfiles', default = False, action='store_true',help = 'write image and weights to files')
     parser.add_argument('--swarp', dest = 'swarp', default = False, action='store_true',help = 'run swarp to create coadded images')
     parser.add_argument('--onetarget', dest = 'onetarget', default = None,help = 'run swarp on one target.  give the VFID2162_r to recreate the coadds.  give individual image name to run combinemasks on one file.')    
@@ -546,9 +552,9 @@ if __name__ == '__main__':
         # combine masks
         # this combines weight image and bad pixel masks
         if args.onetarget is not None:
-            mcombine_results = combine_masks(args.onetarget)
+            mcombine_results = combine_masks(args.onetarget,keepdq=args.keepdq)
         else:
-            mcombine_results = combine_all_masks(filetable['FILENAME'])
+            mcombine_results = combine_all_masks(filetable['FILENAME'],keepdq=args.keepdq)
  
     if args.se:
         os.system('cp ~/github/HalphaImaging/astromatic/default.* .')        
