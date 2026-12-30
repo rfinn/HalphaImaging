@@ -7,7 +7,8 @@ For each galaxy it reports
   2. for every input exposure, the data-quality (ood) codes near the center,
      and whether the flagged pixels look truly saturated.
 
-It opens files read-only and writes one new text table (--out).
+It opens files read-only and writes a text report (--out) and a one-line-per-galaxy
+table with the same name ending in .csv.
 
 USAGE (on draco):
   python ~/github/HalphaImaging/python3/BOK_check_blank_cores.py \
@@ -104,7 +105,7 @@ def main():
     p.add_argument("--half", type=int, default=15, help="half width of the box in pixels")
     p.add_argument("--out", default="blank_core_check.txt")
     a = p.parse_args()
-    lines = []
+    lines, summary = [], []
 
     def say(s=""):
         print(s)
@@ -116,6 +117,8 @@ def main():
         ra, dec = float(g["RA"]), float(g["DEC"])
         date, pointing = g["DATE"], g["POINTING"]
         say(f"\n=== {g['TAG']}")
+        row = dict(TAG=g['TAG'], ZERO_WEIGHT_PIX="", NEAREST_PIX="", N_EXP=0, N_EXP_SATURATED=0)
+        summary.append(row)
         found = sorted(glob.glob(os.path.join(a.coadddir, f"VF-*-BOK-{date}-{pointing}-r.fits")))
         if not found:
             say(f"  coadd not found in {a.coadddir}")
@@ -126,6 +129,10 @@ def main():
                 sl = (slice(max(0, y - b), y + b + 1), slice(max(0, x - b), x + b + 1))
                 d, w = np.array(h[0].data[sl]), np.array(hw[0].data[sl])
                 bad = w <= 0
+                yy, xx = np.indices(w.shape)
+                row["ZERO_WEIGHT_PIX"] = int(bad.sum())
+                if bad.any():   # distance from the galaxy center to the nearest zero-weight pixel
+                    row["NEAREST_PIX"] = round(float(np.hypot(xx - min(x, b), yy - min(y, b))[bad].min()), 1)
                 say(f"  coadd {os.path.basename(c)}")
                 say(f"    zero-weight pixels near center: {bad.sum()};  of these, flux exactly 0: {(d[bad] == 0).sum()}")
                 if bad.any():
@@ -145,6 +152,8 @@ def main():
             if r is None:
                 say(f"  {zname}: galaxy not on this exposure")
                 continue
+            row["N_EXP"] += 1
+            row["N_EXP_SATURATED"] += int(3 in r["codes"])
             codes = ", ".join(f"{k} ({NAMES.get(k, '?')}) x{v}" for k, v in r["codes"].items()) or "none"
             say(f"  {r['file']} ccd{r['ccd']} {r['exptime']}s [{r['units']}] wcs={r['wcs']} SATURATE={r['sat_hdr']}")
             say(f"    flags: {codes}")
@@ -152,7 +161,13 @@ def main():
                 f"pixels within 3% of peak: {r['nflat']}; flagged pixels already 0: {r['nzero']}")
     with open(a.out, "w") as f:
         f.write("\n".join(lines) + "\n")
-    print(f"\nSaved to {a.out}")
+    table = os.path.splitext(a.out)[0] + ".csv"
+    if summary:
+        with open(table, "w", newline="") as f:
+            cw = csv.DictWriter(f, summary[0].keys(), lineterminator="\n")
+            cw.writeheader()
+            cw.writerows(summary)
+    print(f"\nSaved to {a.out} and {table}")
 
 
 if __name__ == "__main__":

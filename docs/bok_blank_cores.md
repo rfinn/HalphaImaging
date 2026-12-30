@@ -21,6 +21,8 @@ If a line starts with anything other than `??`, stop: that file has uncommitted 
 
 To go back later: `git switch main`.
 
+> **Result, 2026-12-30:** the first 18 galaxies have truly saturated cores in every 120 s r exposure, and there are no short BOK exposures. A rebuild with `--keepdq` can't recover the core flux, so skip steps 2 and 3 for these galaxies and flag them instead.
+
 ## 1. Read-only check: why were the cores flagged?
 
     mkdir -p ~/bok_check && cd ~/bok_check
@@ -29,7 +31,7 @@ To go back later: `git switch main`.
         --indir /data-pool/Halpha/processed/BOK2021-22 \
         --coadddir /data-pool/Halpha/coadds-v20260330
 
-This covers the 17 galaxies plus NGC 5326 and saves `~/bok_check/blank_core_check.txt`. Add `--only VFID2648` to try one first.
+This covers every catalog observation with zero-weight r pixels inside the galaxy ellipse. It saves `blank_core_check.txt` and a summary table, `blank_core_check.csv`, in `~/bok_check`. Add `--only VFID2648` to try one first.
 
 | Flag in the core | Meaning | Codes to keep in step 2 |
 |---|---|---|
