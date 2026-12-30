@@ -61,7 +61,13 @@ def ccd_wcs(hdr, head):
 def check_exposure(zname, indir, ra, dec, half):
     """Return a dict describing one exposure, or None if the galaxy is off it."""
     ooi = zname[2:] if zname.startswith("zm") else zname
-    path = lambda n: os.path.join(indir, n)
+    def path(n):
+        # on draco the ksb science images were moved to ksb_images/
+        for d in (indir, os.path.join(indir, "ksb_images")):
+            if os.path.exists(os.path.join(d, n)):
+                return os.path.join(d, n)
+        return os.path.join(indir, n)
+
     heads = read_heads(path(zname.replace(".fits", ".head")))
     with fits.open(path(ooi)) as im, fits.open(path(ooi.replace("ooi", "ood"))) as dq:
         units = im[1].header.get("BUNIT", im[0].header.get("BUNIT", "?"))
@@ -92,7 +98,7 @@ def check_exposure(zname, indir, ra, dec, half):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--galaxies", required=True)
-    p.add_argument("--indir", required=True, help="directory with ksb*, zmksb*.head and the VFIDxxxx_r lists")
+    p.add_argument("--indir", required=True, help="directory with ksb*ood*, zmksb*.head and the VFIDxxxx_r lists (ksb*ooi* may be in ksb_images/)")
     p.add_argument("--coadddir", required=True)
     p.add_argument("--only", default=None, help="one VFID, e.g. VFID2648")
     p.add_argument("--half", type=int, default=15, help="half width of the box in pixels")

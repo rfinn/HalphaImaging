@@ -51,7 +51,7 @@ Set KEEP to the codes chosen in step 1.
     # link the inputs, but NOT the old zmksb*.weight.fits files
     for z in $(cat VFID2704_r VFID2704_Ha4); do
         k=${z#zm}
-        ln -s $IN/$z $IN/$k $IN/${k/ooi/oow} $IN/${k/ooi/ood} .
+        ln -s $IN/$z $IN/${k/ooi/oow} $IN/${k/ooi/ood} .
         ln -s $IN/${z%.fits}.head .
     done
 
