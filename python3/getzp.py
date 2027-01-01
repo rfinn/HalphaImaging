@@ -318,6 +318,8 @@ def fitspline2d(x,y,z,nx,ny,order=3,s=1000):
     """
     print()
     print("fitting 2d spline.  go refresh your coffee...\n")
+    # recent scipy versions fail on the 32-bit columns from SExtractor
+    x, y, z = [np.ma.getdata(a).astype(np.float64) for a in (x, y, z)]
     xnew_edges, ynew_edges = np.mgrid[0:nx+1:complex(nx+1), 0:ny+1:complex(ny+1)]
     xnew = xnew_edges[:-1, :-1] + np.diff(xnew_edges[:2, 0])[0] / 2.
     ynew = ynew_edges[:-1, :-1] + np.diff(ynew_edges[0, :2])[0] / 2.
@@ -361,6 +363,41 @@ def fit_circle_func():
     never developed this...
     """
     pass
+
+def init_flat_record(header):
+    """
+    Make sure the header has a flattening record, without changing one that exists.
+
+    FLATN   = number of flattening rounds applied to the pixels and recorded here
+    FLATHST = 'complete'  : every round is recorded
+              'unknown'   : a getzp version before 2027-01 processed this image, and that
+                            version overwrote the record, so earlier rounds are possible
+              'recovered' : filled in by INT_recover_flattening.py
+
+    For each round n: FLATMn (method), FLATOn (order), FLATDn (UTC date), FLATFn (input file)
+    """
+    if 'FLATN' in header:
+        return
+    old = 'PHOTZP' in header or 'ZPNFLAT' in header
+    header['FLATN'] = (0, 'flattening rounds recorded for these pixels')
+    header['FLATHST'] = ('unknown' if old else 'complete', 'is the flattening record complete?')
+    if 'ZPNFLAT' in header:
+        header.add_history(f"getzp: ZPNFLAT was {header['ZPNFLAT']} when FLATN record began (unreliable)")
+    # replaced by the FLAT* keywords
+    for k in ['ZPNFLAT', 'ZPFLAT', 'ZPFSPL', 'ZPFORD', 'ZPFMETH']:
+        header.remove(k, ignore_missing=True)
+
+def add_flat_round(header, method, order, infile):
+    """record one round of flattening; call this only when the pixels are divided"""
+    init_flat_record(header)
+    n = header['FLATN'] + 1
+    now = time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime())
+    header['FLATN'] = n
+    header[f'FLATM{n}'] = (method, f'flattening round {n}: method')
+    header[f'FLATO{n}'] = (int(order), f'flattening round {n}: order')
+    header[f'FLATD{n}'] = (now, f'flattening round {n}: date (UTC)')
+    header[f'FLATF{n}'] = os.path.basename(infile)
+    header.add_history(f'getzp {now}: flattening round {n}, {method} order {order}')
 
 def get_filebasename(fname):
     # determine telescope and filter from filename
@@ -453,6 +490,14 @@ class getzp():
         self.naper = int(args.naper)
         self.mag = int(args.mag)
         self.flatten = int(args.flatten)
+        # stop before flattening an image twice by accident
+        if self.flatten > 0:
+            if header.get('FLATN', 0) > 0 and not args.reflatten:
+                raise ValueError(f"{self.image} already has {header['FLATN']} round(s) of flattening. "
+                                 "Add --reflatten to flatten it again.")
+            if header.get('FLATHST') == 'unknown' or ('FLATN' not in header and 'PHOTZP' in header):
+                print(f"WARNING: {self.image} was processed by an older getzp, "
+                      "so it may already be flattened")
         self.spline = args.spline
         self.spline_order = int(args.spline_order)
         self.spline_smooth = int(args.spline_smooth)
@@ -1682,32 +1727,17 @@ class getzp():
             
         header.set('PHOTSYS','AB')
         header.set('FLUXZPJY',float(3631))
-        # add flatten number to header
-        npreviousflat = 0
-        suffixes = ['','1','2']
-        for s in suffixes:
-            try:
-                temp = header['ZPNFLAT'+s]
-                npreviousflat += 1
-            except KeyError:
-                pass
-        # add a new header keyword if the image has already been flattened
-        # this could happen with renaming coadds to VFS format and then rerunning getzp
-        #header.set('ZPNFLAT'+suffixes[npreviousflat],int(self.flatten),'getzp --flatten number')
-        header.set('ZPNFLAT',int(self.flatten),'getzp --flatten number')
+        # keep the flattening record; only renorm_wfc adds to it
+        init_flat_record(header)
 
-        header["ZPNFLAT"] = (int(self.flatten), "Number of photometric flattening cycles")
-        header["ZPFLAT"]  = (self.flatten > 0, "Photometric illumination flattening applied")
-        header["ZPFSPL"]  = (bool(self.spline), "Spline fit used for illumination correction")
-        header["ZPFORD"]  = (int(self.norder), "Polynomial/order parameter for flattening fit")
         header["ZPFFILT"] = (self.filter_key, "Filter used for PS1-to-image transformation")
         for i, c in enumerate(self.pcoeff):
             header[f"ZPCOLC{2-i}"] = (c, f"PS1 color term, coefficient of (g-r)^{2-i}")
-        header["ZPFMMAG"] = (float(self.minmag), "Minimum PS1 mag used for flattening fit")
-        flat_method = "spline" if self.spline else "poly"
-        header["ZPFMETH"] = (flat_method, "Photometric flattening method")
+        header["ZPFMMAG"] = (float(self.minmag), "Minimum PS1 mag used for ZP fit")
+        now = time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime())
+        header["ZPDATE"] = (now, "date of ZP fit (UTC)")
+        header.add_history(f"getzp {now}: PHOTZP={-1.*self.zp:.3f} {self.filter_key}")
 
-        
         fits.writeto(self.image, im, header, overwrite=True)
 
 
@@ -1939,6 +1969,8 @@ class getzp():
         print("DEBUG renorm_wfc output image:", self.renorm_image)
     
         #self.renorm_image = 'f' + self.image
+        add_flat_round(header, 'spline' if self.spline else 'poly',
+                       self.spline_order if self.spline else self.norder, self.image)
         fits.writeto(self.renorm_image, self.imagedata_norm, header=header, overwrite=True)
 
     
@@ -2057,6 +2089,8 @@ def build_parser():
                         help='Do not run SE or download catalog. just redo fitting.')
     parser.add_argument('--flatten', dest='flatten', default='0', choices=['0', '1', '2'],
                         help='Number of times to run flattening process to try to remove vignetting/illumination patterns. The default is zero. Options are [0,1,2]. This is needed for INT data from 2019. HDI does not show this effect, and INT data from 2022 does not seem to show it either.')
+    parser.add_argument('--reflatten', dest='reflatten', default=False, action='store_true',
+                        help='Allow --flatten on an image whose header says it is already flattened.')
     parser.add_argument('--useastropy', dest='useastropy', default=False, action='store_true',
                         help='Use astropy to fit the ZP line with sigma clipping. Default is False, which then uses my own iterative fitting.')
     parser.add_argument('--spline', dest='spline', default=False, action='store_true',
