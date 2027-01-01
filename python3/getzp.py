@@ -98,6 +98,7 @@ from scipy.ndimage import binary_dilation
 ## GLOBAL VARIABLES
 #################################################
 FIT_SPLINE = True
+POLY_PIXSCALE = 3000. # pixels; used to rescale coordinates in polyfit2d/polyval2d
 
 # function for fitting ZP equation
 # this one forces slope = 1
@@ -330,6 +331,10 @@ def fitspline2d(x,y,z,nx,ny,order=3,s=1000):
     
 def polyfit2d(x, y, z, order=3):
     # from  https://stackoverflow.com/questions/7997152/python-3d-polynomial-surface-fit-order-dependent
+    # rescale pixels to ~(-1,1); with raw pixels x**i * y**j spans so many decades
+    # that lstsq drops terms, including the constant
+    x = (np.asarray(x, dtype=float) - POLY_PIXSCALE)/POLY_PIXSCALE
+    y = (np.asarray(y, dtype=float) - POLY_PIXSCALE)/POLY_PIXSCALE
     ncols = (order + 1)**2
     G = np.zeros((x.size, ncols))
     ij = itertools.product(range(order+1), range(order+1))
@@ -342,8 +347,9 @@ def polyval2d(x, y, m):
     order = int(np.sqrt(len(m))) - 1
     ij = itertools.product(range(order+1), range(order+1))
     #z = np.zeros_like(x)
-    x = np.asarray(x, dtype=float)
-    y = np.asarray(y, dtype=float)
+    # same rescaling as polyfit2d
+    x = (np.asarray(x, dtype=float) - POLY_PIXSCALE)/POLY_PIXSCALE
+    y = (np.asarray(y, dtype=float) - POLY_PIXSCALE)/POLY_PIXSCALE
     z = np.zeros(x.shape, dtype=float)
     for a, (i,j) in zip(m, ij):
         z += a * x**i * y**j
@@ -473,12 +479,9 @@ class getzp():
         if self.verbose:
             print('')
             print('STATUS: running se')
-        secat = os.path.join(self.catdir,self.image.split('.fits')[0]+'.cat')
-        if os.path.exists(secat):
-            print("found SE cat!!!")
-            self.read_se_cat()
-        else:
-            self.runse(useprevious=False)
+        # always remeasure: a catalog left over from an earlier coadd with the
+        # same name would give the old zeropoint
+        self.runse(useprevious=False)
         if self.verbose:
             print('')        
             print('STATUS: getting panstarrs')
@@ -996,7 +999,10 @@ class getzp():
             }
             
         # fit using stars with -0.2 < g-r < 1.2
-        
+        # 2027-01: HDI-R and MOS-R (Harris R) refit with 0 < g-r < 1, same MaStar
+        # magnitudes, 3-sigma (MAD) clipping. R - PS1_r drops steeply for M dwarfs
+        # with g-r > 1.1, which pulled the old fits ~0.02 mag low at 0 < g-r < 1.
+
         filter_trans_dict = {
             'BOK90prime-r': [0.0092,-0.1027,0.0119,],\
             'BOK90prime-ha4': [0.0389,-0.2758,0.0491,],\
@@ -1004,13 +1010,13 @@ class getzp():
             'MOS-ha4': [0.0389,-0.2758,0.0491,],\
             'MOS-ha8': [0.0178,-0.2448,0.0215,],\
             'MOS-ha12': [0.0173,-0.2683,0.0435,],\
-            'MOS-R': [0.0191,-0.1550,-0.0167,],\
+            'MOS-R': [0.0060,-0.1660,0.0181,],\
             'MOS-ha16': [0.0203,-0.2996,0.0739,],\
             'HDI-r': [0.0011,-0.0080,-0.0024,],\
             'HDI-ha': [0.1562,-0.4565,0.1524,],\
             'HDI-ha4': [0.0287,-0.2559,0.0392,],\
             'HDI-ha8': [0.0161,-0.2390,0.0165,],\
-            'HDI-R': [0.0165,-0.1340,-0.0179,],\
+            'HDI-R': [0.0030,-0.1440,0.0156,],\
             'HDI-ha12': [0.0174,-0.2736,0.0497,],\
             'HDI-ha16': [0.0215,-0.3107,0.0864,],\
             'WFC-r': [0.0002,-0.0125,0.0029,],\
@@ -1034,14 +1040,14 @@ class getzp():
         PS1_i = self.pan['imag']        
         self.pan_gr_color = self.pan['gmag'] - self.pan['rmag']
 
-        try:
-            pcoeff = filter_trans_dict[filter_key]     
-            self.R = PS1_r + pcoeff[0]*(PS1_g-PS1_r)**2 + pcoeff[1]*(PS1_g-PS1_r) + pcoeff[2]
-        except KeyError:
-            print(f"ruh - roh!  did not find the panstarrs color transformation for {filter_key}!!!")
-            print("setting instrumental r mag to panstarrs r mag")
-            print()
-            self.R = self.pan['rmag']
+        if filter_key not in filter_trans_dict:
+            # stop, because skipping the color term shifts the ZP by up to ~0.1 mag
+            raise ValueError(f"no panstarrs color transformation for {filter_key}; "
+                             f"options are {sorted(filter_trans_dict)}")
+        pcoeff = filter_trans_dict[filter_key]
+        self.filter_key = filter_key
+        self.pcoeff = pcoeff
+        self.R = PS1_r + pcoeff[0]*(PS1_g-PS1_r)**2 + pcoeff[1]*(PS1_g-PS1_r) + pcoeff[2]
         
     def color_correct_panstarrs_matteo(self):
         """
@@ -1691,10 +1697,12 @@ class getzp():
         header.set('ZPNFLAT',int(self.flatten),'getzp --flatten number')
 
         header["ZPNFLAT"] = (int(self.flatten), "Number of photometric flattening cycles")
-        header["ZPFLAT"]  = (True, "Photometric illumination flattening applied")
+        header["ZPFLAT"]  = (self.flatten > 0, "Photometric illumination flattening applied")
         header["ZPFSPL"]  = (bool(self.spline), "Spline fit used for illumination correction")
         header["ZPFORD"]  = (int(self.norder), "Polynomial/order parameter for flattening fit")
-        #hdr["ZPFFILT"] = (ffilter, "Filter used for PS1-to-image transformation")
+        header["ZPFFILT"] = (self.filter_key, "Filter used for PS1-to-image transformation")
+        for i, c in enumerate(self.pcoeff):
+            header[f"ZPCOLC{2-i}"] = (c, f"PS1 color term, coefficient of (g-r)^{2-i}")
         header["ZPFMMAG"] = (float(self.minmag), "Minimum PS1 mag used for flattening fit")
         flat_method = "spline" if self.spline else "poly"
         header["ZPFMETH"] = (flat_method, "Photometric flattening method")
