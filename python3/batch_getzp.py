@@ -119,7 +119,10 @@ def runone(i,f):
     #print(getzpstring)
 
     # run getzp
-    os.system(getzpstring)
+    status = os.system(getzpstring)
+    if status != 0:
+        print(f"ERROR: getzp.py failed for {f}")
+        sys.exit(1)
 
 # run one galaxy at a time, in parallel
 if len(sys.argv) > 1:

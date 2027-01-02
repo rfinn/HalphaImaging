@@ -109,6 +109,11 @@ zpfuncwithslope = lambda x, m, zp: m*x + zp
 
 pixelscale = {'HDI':0.43, 'INT':0.333, 'BOK':0.45252,'MOS':0.425 } 
 
+# VizieR servers to try, in order. CDS is the main one; the others are its mirrors.
+# The Pan-STARRS table is large, so some mirrors may not carry it.
+VIZIER_SERVERS = ['vizier.cds.unistra.fr', 'vizier.idia.ac.za', 'vizier.cfa.harvard.edu',
+                  'vizier.nao.ac.jp', 'vizier.china-vo.org']
+
 def panstarrs_query(ra_deg, dec_deg, rad_deg, maxmag=19,
                     maxsources=10000):
     """
@@ -129,13 +134,29 @@ def panstarrs_query(ra_deg, dec_deg, rad_deg, maxmag=19,
     pan_columns =['objID', 'RAJ2000', 'DEJ2000','e_RAJ2000', 'e_DEJ2000', 'f_objID', 'Qual','gmag', 'e_gmag','rmag', 'e_rmag','imag', 'e_imag','zmag', 'e_zmag','ymag', 'e_ymag']
     #print(pan_columns)
     
-    vquery = Vizier(columns=pan_columns,column_filters={"gmag":("<%f" % maxmag)},row_limit=maxsources)
     print('HEY!!! in panstarrs_query, ra,dec,rad = ',ra_deg,dec_deg,rad_deg)
     field = coord.SkyCoord(ra=ra_deg, dec=dec_deg, unit=(u.deg, u.deg),frame='icrs')
-    t = vquery.query_region(field, width=("%fd" % rad_deg), catalog="II/349/ps1")
-    print("in panstarrs_query...")
-    print(t)
-    return t[0]
+    needed = ['RAJ2000', 'DEJ2000', 'Qual', 'gmag', 'rmag', 'imag']
+    problems = []
+    for server in VIZIER_SERVERS:
+        try:
+            vquery = Vizier(columns=pan_columns,column_filters={"gmag":("<%f" % maxmag)},
+                            row_limit=maxsources,vizier_server=server)
+            t = vquery.query_region(field, width=("%fd" % rad_deg), catalog="II/349/ps1")
+        except Exception as e:
+            problems.append(f"{server}: {type(e).__name__}: {e}")
+            continue
+        # a mirror that does not have the table, or is failing, can answer with nothing
+        if len(t) == 0 or len(t[0]) == 0:
+            problems.append(f"{server}: no Pan-STARRS sources returned")
+            continue
+        missing = [c for c in needed if c not in t[0].colnames]
+        if missing:
+            problems.append(f"{server}: missing columns {missing}")
+            continue
+        print(f"got {len(t[0])} Pan-STARRS sources from {server}")
+        return t[0]
+    raise RuntimeError("could not download the Pan-STARRS catalog:\n\t" + "\n\t".join(problems))
 
 def clipped_median(x, nsig=3.0):
     """Robust median with simple MAD clipping."""
@@ -760,7 +781,12 @@ class getzp():
 
             print()
             print("no previous panstarrs catalog found :(")
-            self.pan = panstarrs_query(self.centerRA, self.centerDEC, self.width)
+            try:
+                self.pan = panstarrs_query(self.centerRA, self.centerDEC, self.width)
+            except RuntimeError as e:
+                # stop here: nothing has been written to the image yet
+                sys.exit(f"ERROR: {self.image} NOT solved, image and header unchanged.\n{e}\n"
+                         f"Try again later, or put a saved catalog named {ptab_name} in this folder.")
             ptab = Table(self.pan)
             ptab.write(ptab_name,format='csv',overwrite=True)
         self.color_correct_panstarrs()
